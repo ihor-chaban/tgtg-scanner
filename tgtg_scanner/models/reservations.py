@@ -61,6 +61,10 @@ class Reservations:
     def make_orders(self, state: dict[str, Item], callback: Callable[[Reservation], None]) -> None:
         """Create orders for reservations.
 
+        Orders as many bags as possible right away: if the full amount fails
+        (e.g. stock already partly sold or a per-order limit), retries with
+        one bag less instead of waiting for the next scan.
+
         Args:
             state (Dict[str, Item]): Current item state
             callback (Callable[[Reservation], None]): Callback for each order
@@ -70,13 +74,16 @@ class Reservations:
         for reservation in self.reservation_query:
             item = state.get(reservation.item_id)
             if item and item.items_available > 0:
-                # Order what is available now; any shortfall stays queued for a later scan.
-                ordered = replace(reservation, amount=min(reservation.amount, item.items_available))
                 try:
-                    self._create_order(ordered)
+                    order = self.order_now(
+                        reservation.item_id,
+                        reservation.display_name,
+                        min(reservation.amount, item.items_available),
+                    )
                 except Exception as exc:
                     log.warning("Order failed: %s", exc)
                 else:
+                    ordered = replace(reservation, amount=order.amount)
                     reservation.amount -= ordered.amount
                     if reservation.amount > 0:
                         remaining.append(reservation)

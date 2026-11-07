@@ -185,3 +185,19 @@ def test_order_now_without_order_id_is_not_confirmed(reservations: Reservations)
         reservations.order_now("123", "Test Item", 2)
     reservations.client.create_order.assert_called_once_with("123", 2)  # type: ignore[attr-defined]
     assert reservations.active_orders == {}
+
+
+def test_make_orders_lowers_amount_in_same_scan(reservations: Reservations, tgtg_item: dict):
+    tgtg_item["items_available"] = 5
+    reservations.client.create_order.side_effect = [  # type: ignore[attr-defined]
+        TgtgAPIError("INSUFFICIENT_STOCK", b""),
+        TgtgAPIError("INSUFFICIENT_STOCK", b""),
+        {"id": "1"},
+    ]
+    callback_mock = MagicMock()
+    reservations.reserve("123", "Test Item", 6)
+    reservations.make_orders({"123": Item(tgtg_item)}, callback_mock)
+    assert [c.args for c in reservations.client.create_order.call_args_list] == [("123", 5), ("123", 4), ("123", 3)]  # type: ignore[attr-defined]
+    callback_mock.assert_called_once_with(Reservation("123", 3, "Test Item"))
+    assert reservations.active_orders == {"1": Order("1", "123", 3, "Test Item")}
+    assert reservations.reservation_query == [Reservation("123", 3, "Test Item")]
