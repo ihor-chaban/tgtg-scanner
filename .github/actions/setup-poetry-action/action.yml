@@ -22,6 +22,7 @@ runs:
   using: composite
   steps:
     - uses: actions/setup-python@v7.1.0
+      id: setup-python
       with:
         python-version: ${{ inputs.python-version }}
     - if: ${{ inputs.poetry-version != 'latest' }}
@@ -40,12 +41,12 @@ runs:
       if: inputs.without != '' && inputs.install-dependencies == 'true' && runner.os != 'macOS'
       with:
         path: ./.venv
-        key: venv-without-${{ inputs.without }}-poetry-${{ inputs.poetry-version }}-python-${{ inputs.python-version }}-${{ hashFiles('poetry.lock') }}-${{ runner.os }}-${{ runner.arch }}
+        key: venv-without-${{ inputs.without }}-poetry-${{ inputs.poetry-version }}-python-${{ steps.setup-python.outputs.python-version }}-${{ hashFiles('poetry.lock') }}-${{ runner.os }}-${{ runner.arch }}
     - uses: actions/cache@v6.1.0
       if: inputs.without == '' && inputs.install-dependencies == 'true' && runner.os != 'macOS'
       with:
         path: ./.venv
-        key: venv-poetry-${{ inputs.poetry-version }}-python-${{ inputs.python-version }}-${{ hashFiles('poetry.lock') }}-${{ runner.os }}-${{ runner.arch }}
+        key: venv-poetry-${{ inputs.poetry-version }}-python-${{ steps.setup-python.outputs.python-version }}-${{ hashFiles('poetry.lock') }}-${{ runner.os }}-${{ runner.arch }}
     - name: Install dependencies
       if: inputs.without != '' && inputs.install-dependencies == 'true'
       shell: bash
