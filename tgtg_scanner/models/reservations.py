@@ -62,15 +62,20 @@ class Reservations:
                     reservation.amount = min(reservation.amount, item.items_available)
                     remaining_amount -= reservation.amount
                     self._create_order(reservation)
+                except Exception as exc:
+                    reservation.amount += remaining_amount
+                    log.warning("Order failed: %s", exc)
+                else:
                     if remaining_amount > 0:
                         reservation.amount = remaining_amount
                     else:
                         self.reservation_query.remove(reservation)
-                    callback(reservation)
+                    # Notification failures must never cause a successful order to be retried.
+                    try:
+                        callback(reservation)
+                    except Exception as exc:
+                        log.warning("Reservation notification failed: %s", exc)
                     continue
-                except Exception as exc:
-                    reservation.amount += remaining_amount
-                    log.warning("Order failed: %s", exc)
             remaining.append(reservation)
         self.reservation_query = remaining
 
@@ -97,10 +102,11 @@ class Reservations:
     def _create_order(self, reservation: Reservation) -> None:
         res = self.client.create_order(reservation.item_id, reservation.amount)
         order_id = res.get("id")
-        if order_id:
-            self.active_orders[order_id] = Order(
-                order_id,
-                reservation.item_id,
-                reservation.amount,
-                reservation.display_name,
-            )
+        if not order_id:
+            raise ValueError("Order response did not contain an order ID")
+        self.active_orders[order_id] = Order(
+            order_id,
+            reservation.item_id,
+            reservation.amount,
+            reservation.display_name,
+        )
