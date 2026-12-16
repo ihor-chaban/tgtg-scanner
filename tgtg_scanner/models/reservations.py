@@ -8,8 +8,9 @@ from tgtg_scanner.tgtg_client import TgtgClient
 
 log = logging.getLogger("tgtg")
 
-# HTTP errors where ordering fewer bags can't help (auth, bot protection, rate limit).
-_NON_RETRYABLE_STATUS = {401, 403, 429}
+# Order rejections where ordering fewer bags can succeed: part of the stock is already
+# sold, or the store limits the bags per customer.
+_STEP_DOWN_STATES = {"INSUFFICIENT_STOCK", "OVER_USER_WINDOW_LIMIT"}
 
 
 @dataclass
@@ -100,9 +101,9 @@ class Reservations:
         """Order an item immediately, as many bags as possible.
 
         Starts with max_amount and lowers it by one when the order is rejected
-        (e.g. the amount exceeds the per-order limit or the stock changed).
-        Stops at once on errors that a lower amount can't fix, so a blocked or
-        rate-limited client doesn't send one request per bag.
+        because of the stock or the per-customer limit. Stops at once on any other
+        error (e.g. sold out, blocked or rate limited), so it doesn't send one
+        request per bag when fewer bags can't help.
 
         Args:
             item_id (str): Item ID
@@ -122,7 +123,7 @@ class Reservations:
             try:
                 return self._create_order(Reservation(item_id, amount, display_name))
             except TgtgAPIError as exc:
-                if not _is_order_rejection(exc):
+                if not _fewer_bags_may_help(exc):
                     raise
                 log.debug("Order of %s x %s failed: %s", amount, display_name, exc)
                 last_exc = exc
@@ -163,13 +164,10 @@ class Reservations:
         return order
 
 
-def _is_order_rejection(exc: TgtgAPIError) -> bool:
+def _fewer_bags_may_help(exc: TgtgAPIError) -> bool:
     """Whether ordering fewer bags might succeed after this error.
 
     The tgtg client raises TgtgAPIError(state, content) when the API rejects the
     order and TgtgAPIError(status_code, content) for HTTP errors.
     """
-    status = exc.args[0] if exc.args else None
-    if isinstance(status, int):
-        return status not in _NON_RETRYABLE_STATUS and status < 500
-    return True
+    return bool(exc.args) and exc.args[0] in _STEP_DOWN_STATES

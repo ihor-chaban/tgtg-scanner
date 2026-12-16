@@ -152,8 +152,9 @@ def test_order_now_max_amount(reservations: Reservations):
     assert reservations.active_orders == {"1": order}
 
 
-def test_order_now_lowers_amount_on_failure(reservations: Reservations):
-    rejected = TgtgAPIError("FAILED", b"limit")
+@pytest.mark.parametrize("state", ["INSUFFICIENT_STOCK", "OVER_USER_WINDOW_LIMIT"])
+def test_order_now_lowers_amount_on_failure(reservations: Reservations, state: str):
+    rejected = TgtgAPIError(state, b"")
     reservations.client.create_order.side_effect = [rejected, rejected, {"id": "2"}]  # type: ignore[attr-defined]
     order = reservations.order_now("123", "Test Item", 3)
     assert order.amount == 1
@@ -161,15 +162,24 @@ def test_order_now_lowers_amount_on_failure(reservations: Reservations):
 
 
 def test_order_now_all_attempts_fail(reservations: Reservations):
-    reservations.client.create_order.side_effect = TgtgAPIError("SOLD_OUT", b"")  # type: ignore[attr-defined]
-    with pytest.raises(TgtgAPIError, match="SOLD_OUT"):
+    reservations.client.create_order.side_effect = TgtgAPIError("INSUFFICIENT_STOCK", b"")  # type: ignore[attr-defined]
+    with pytest.raises(TgtgAPIError, match="INSUFFICIENT_STOCK"):
         reservations.order_now("123", "Test Item", 2)
     assert reservations.client.create_order.call_count == 2  # type: ignore[attr-defined]
     assert reservations.active_orders == {}
 
 
 @pytest.mark.parametrize(
-    "error", [TgtgAPIError(403, b"blocked"), TgtgAPIError(429, b""), TgtgAPIError(500, b""), OSError("timeout")]
+    "error",
+    [
+        TgtgAPIError("SOLD_OUT", b""),  # any rejection other than stock or per-customer limit
+        TgtgAPIError(400, b""),
+        TgtgAPIError(403, b"blocked"),
+        TgtgAPIError(429, b""),
+        TgtgAPIError(500, b""),
+        TgtgAPIError(),
+        OSError("timeout"),
+    ],
 )
 def test_order_now_stops_on_errors_a_lower_amount_cannot_fix(reservations: Reservations, error: Exception):
     reservations.client.create_order.side_effect = error  # type: ignore[attr-defined]
