@@ -10,7 +10,7 @@ from pytest_mock.plugin import MockerFixture
 
 from tgtg_scanner.errors import AppriseConfigurationError
 from tgtg_scanner.models import Config, Cron, Favorites, Item, Reservations
-from tgtg_scanner.models.reservations import Order, OrderRequest
+from tgtg_scanner.models.reservations import Order, OrderRequest, Reservation
 from tgtg_scanner.notifiers.apprise import Apprise
 from tgtg_scanner.notifiers.console import Console
 from tgtg_scanner.notifiers.discord import Discord
@@ -487,3 +487,31 @@ def test_telegram_order_button_failure(reservations: Reservations, favorites: Fa
     update = _callback_update("123456")
     asyncio.run(telegram._order_now(update, OrderRequest("123", "Test Item", 3)))
     update.callback_query.edit_message_reply_markup.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("amount", "expected"), [(1, "Test Item"), (3, "3 × Test Item")])
+def test_telegram_with_amount(amount: int, expected: str):
+    assert Telegram._with_amount("Test Item", amount) == expected
+
+
+@pytest.mark.parametrize(
+    ("amount", "expected"),
+    [(1, "Reserved Test Item for 5 minutes"), (3, "Reserved 3 × Test Item for 5 minutes")],
+)
+def test_telegram_order_button_popup_shows_amount(reservations: Reservations, favorites: Favorites, amount: int, expected: str):
+    telegram = _telegram_for_orders(reservations, favorites)
+    reservations.order_now.return_value = Order("1", "123", amount, "Test Item")  # type: ignore[attr-defined]
+    update = _callback_update("123456")
+    asyncio.run(telegram._order_now(update, OrderRequest("123", "Test Item", 3)))
+    update.callback_query.answer.assert_awaited_once_with(expected, show_alert=True)
+
+
+@pytest.mark.parametrize(
+    ("amount", "expected"),
+    [(1, "Test Item is reserved for 5 minutes"), (2, "2 × Test Item are reserved for 5 minutes")],
+)
+def test_telegram_reservation_message_shows_amount(reservations: Reservations, favorites: Favorites, amount: int, expected: str):
+    telegram = _telegram_for_orders(reservations, favorites)
+    telegram._send_message = AsyncMock()  # type: ignore[method-assign]
+    asyncio.run(telegram._send(Reservation("123", amount, "Test Item")))
+    telegram._send_message.assert_awaited_once_with(expected, None, None)

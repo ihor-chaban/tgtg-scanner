@@ -246,7 +246,7 @@ class Telegram(Notifier):
         elif isinstance(item, Reservation):
             message = escape_markdown(
                 (
-                    f"{item.display_name} ({item.amount} bags) are reserved for 5 minutes"
+                    f"{Telegram._with_amount(item.display_name, item.amount)} are reserved for 5 minutes"
                     if item.amount > 1
                     else f"{item.display_name} is reserved for 5 minutes"
                 ),
@@ -354,11 +354,7 @@ class Telegram(Notifier):
         buttons = [
             [
                 InlineKeyboardButton(
-                    Telegram._shorten_with_ellipsis(
-                        f"{reservation.display_name} ({reservation.amount} bags)"
-                        if reservation.amount > 1
-                        else reservation.display_name
-                    ),
+                    Telegram._shorten_with_ellipsis(Telegram._with_amount(reservation.display_name, reservation.amount)),
                     callback_data=reservation,
                 )
             ]
@@ -378,9 +374,7 @@ class Telegram(Notifier):
         buttons = [
             [
                 InlineKeyboardButton(
-                    Telegram._shorten_with_ellipsis(
-                        f"{order.display_name} ({order.amount} bags)" if order.amount > 1 else order.display_name
-                    ),
+                    Telegram._shorten_with_ellipsis(Telegram._with_amount(order.display_name, order.amount)),
                     callback_data=order,
                 )
             ]
@@ -564,7 +558,7 @@ class Telegram(Notifier):
             await query.answer(f"Could not reserve {request.display_name}", show_alert=True)
             return
         log.info('Ordered %s x "%s"', order.amount, order.display_name)
-        await query.answer(f"Reserved {order.amount} x {order.display_name} for 5 minutes", show_alert=True)
+        await query.answer(f"Reserved {Telegram._with_amount(order.display_name, order.amount)} for 5 minutes", show_alert=True)
         try:
             await query.edit_message_reply_markup(reply_markup=None)
         except TelegramError as err:
@@ -645,6 +639,11 @@ class Telegram(Notifier):
 
     def __repr__(self) -> str:
         return f"Telegram: {self.chat_ids}"
+
+    @staticmethod
+    def _with_amount(display_name: str, amount: int) -> str:
+        """Prefix the name with the amount of bags, e.g. "2 × Bakery", if there is more than one"""
+        return f"{amount} × {display_name}" if amount > 1 else display_name
 
     @staticmethod
     def _shorten_with_ellipsis(text: str, length: int = MAX_BUTTON_TEXT_LENGTH) -> str:
