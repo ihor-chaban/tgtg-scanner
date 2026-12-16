@@ -515,3 +515,18 @@ def test_telegram_reservation_message_shows_amount(reservations: Reservations, f
     telegram._send_message = AsyncMock()  # type: ignore[method-assign]
     asyncio.run(telegram._send(Reservation("123", amount, "Test Item")))
     telegram._send_message.assert_awaited_once_with(expected, None, None)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_telegram_reserve_button_setting(reservations: Reservations, favorites: Favorites, test_item: Item, enabled: bool):
+    telegram = _telegram_for_orders(reservations, favorites)
+    telegram.reserve_button = enabled
+    telegram.image = None
+    telegram._send_message = AsyncMock()  # type: ignore[method-assign]
+    test_item.items_available = 2
+    asyncio.run(telegram._send(test_item))
+    reply_markup = telegram._send_message.call_args.args[2]
+    if enabled:
+        assert reply_markup.inline_keyboard[0][0].text == "🛒 Reserve 2"
+    else:
+        assert reply_markup is None

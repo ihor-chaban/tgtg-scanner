@@ -102,6 +102,8 @@ unless the first order failed.
 The order is held for 5 minutes and can be cancelled with `/orders` or `/cancelallorders`.
 After a successful order the button is removed from the message.
 Only the chats listed in `ChatIDs` can use the button.
+To hide the button, set `ReserveButton = false` in the `[TELEGRAM]` section of `config.ini`
+or the environment variable `TELEGRAM_RESERVE_BUTTON=false`.
 
 **Important!**
 Certain stores may have a maximum limit on bags per customer.

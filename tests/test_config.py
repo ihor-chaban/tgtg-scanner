@@ -108,3 +108,21 @@ def test_env_get(monkeypatch: pytest.MonkeyPatch):
     assert config.webhook.headers == {"Accept": "json"}
     assert config.webhook.cron == Cron("* * 1-5 * *")
     assert config.webhook.body == '{"content": "${{items_available}} panier(s) à ${{price}} € \nÀ récupérer 🍔"}'
+
+
+def test_telegram_reserve_button_defaults_to_true():
+    assert Config().telegram.reserve_button is True
+
+
+@pytest.mark.parametrize(("value", "expected"), [("false", False), ("true", True)])
+def test_telegram_reserve_button_ini(value: str, expected: bool):
+    with tempfile.NamedTemporaryFile(delete=not IS_WINDOWS) as temp_file:
+        temp_file.write(f"[TELEGRAM]\nReserveButton = {value}\n".encode())
+        temp_file.seek(0)
+        assert Config(temp_file.name).telegram.reserve_button is expected
+
+
+@pytest.mark.parametrize(("value", "expected"), [("false", False), ("true", True)])
+def test_telegram_reserve_button_env(monkeypatch: pytest.MonkeyPatch, value: str, expected: bool):
+    monkeypatch.setenv("TELEGRAM_RESERVE_BUTTON", value)
+    assert Config().telegram.reserve_button is expected

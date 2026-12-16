@@ -73,6 +73,7 @@ class Telegram(Notifier):
         self.timeout = config.telegram.timeout
         self.disable_commands = config.telegram.disable_commands
         self.only_reservations = config.telegram.only_reservations
+        self.reserve_button = config.telegram.reserve_button
         self.cron = config.telegram.cron
         self.mute: datetime.datetime | None = None
         self.retries = 0
@@ -232,7 +233,7 @@ class Telegram(Notifier):
             message = self._unmask(self.body, item)
             if self.image:
                 image = self._unmask_image(self.image, item)
-            if item.items_available > 0:
+            if self.reserve_button and item.items_available > 0:
                 reply_markup = InlineKeyboardMarkup(
                     [
                         [
