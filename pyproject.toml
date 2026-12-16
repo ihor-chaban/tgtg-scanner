@@ -43,7 +43,7 @@ repository = "https://github.com/ihor-chaban/tgtg-scanner"
 packages = [{ include = "tgtg_scanner" }]
 include = [{ path = "tgtg_scanner/static/*", format = ["sdist", "wheel"] }]
 requires-poetry = '>=2.5.1,<3.0.0'
-version = "1.6.0+ihor-chaban.1.27.0"
+version = "1.7.0+ihor-chaban.1.27.0"
 
 [tool.poetry.group.build.dependencies]
 pyinstaller = "^6.22.3"

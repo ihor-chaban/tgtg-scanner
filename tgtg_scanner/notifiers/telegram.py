@@ -9,7 +9,7 @@ from functools import wraps
 from queue import Empty
 from time import sleep
 
-from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import BotCommand, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
 from telegram.error import (
     BadRequest,
@@ -33,7 +33,7 @@ from telegram.warnings import PTBUserWarning
 from tgtg_scanner.errors import MaskConfigurationError, TelegramConfigurationError
 from tgtg_scanner.models import Config, Favorites, Item, Reservations
 from tgtg_scanner.models.favorites import AddFavoriteRequest, RemoveFavoriteRequest
-from tgtg_scanner.models.reservations import Order, Reservation
+from tgtg_scanner.models.reservations import Order, OrderRequest, Reservation
 from tgtg_scanner.notifiers.base import Notifier
 
 log = logging.getLogger("tgtg")
@@ -73,9 +73,12 @@ class Telegram(Notifier):
         self.timeout = config.telegram.timeout
         self.disable_commands = config.telegram.disable_commands
         self.only_reservations = config.telegram.only_reservations
+        self.reserve_button = config.telegram.reserve_button
         self.cron = config.telegram.cron
         self.mute: datetime.datetime | None = None
         self.retries = 0
+        # Notification messages whose Reserve button is ordering or has ordered.
+        self._button_orders: set[tuple[str, str]] = set()
         if self.enabled:
             if not self.token or not self.body:
                 raise TelegramConfigurationError()
@@ -225,14 +228,26 @@ class Telegram(Notifier):
             log.info("Reactivated Telegram Notifications")
             self.mute = None
         image = None
+        reply_markup = None
         if isinstance(item, Item) and not self.only_reservations and not self.mute:
             message = self._unmask(self.body, item)
             if self.image:
                 image = self._unmask_image(self.image, item)
+            if self.reserve_button and item.items_available > 0:
+                reply_markup = InlineKeyboardMarkup(
+                    [
+                        [
+                            InlineKeyboardButton(
+                                f"🛒 Reserve {item.items_available}",
+                                callback_data=OrderRequest(item.item_id, item.display_name, item.items_available),
+                            )
+                        ]
+                    ]
+                )
         elif isinstance(item, Reservation):
             message = escape_markdown(
                 (
-                    f"{item.display_name} ({item.amount} bags) are reserved for 5 minutes"
+                    f"{Telegram._with_amount(item.display_name, item.amount)} are reserved for 5 minutes"
                     if item.amount > 1
                     else f"{item.display_name} is reserved for 5 minutes"
                 ),
@@ -240,21 +255,26 @@ class Telegram(Notifier):
             )
         else:
             return
-        await self._send_message(message, image)
+        await self._send_message(message, image, reply_markup)
 
-    async def _send_message(self, message: str, image: bytes | None = None) -> None:
+    async def _send_message(
+        self, message: str, image: bytes | None = None, reply_markup: InlineKeyboardMarkup | None = None
+    ) -> None:
         log.debug("%s message: %s", self.name, message)
         fmt = ParseMode.MARKDOWN_V2
         for chat_id in self.chat_ids:
             try:
                 if image:
-                    await self.application.bot.send_photo(chat_id=chat_id, photo=image, caption=message, parse_mode=fmt)
+                    await self.application.bot.send_photo(
+                        chat_id=chat_id, photo=image, caption=message, parse_mode=fmt, reply_markup=reply_markup
+                    )
                 else:
                     await self.application.bot.send_message(
                         chat_id=chat_id,
                         text=message,
                         parse_mode=fmt,
                         disable_web_page_preview=True,
+                        reply_markup=reply_markup,
                     )
                 self.retries = 0
             except BadRequest as err:
@@ -269,7 +289,7 @@ class Telegram(Notifier):
                 self.retries += 1
                 if self.retries > Telegram.MAX_RETRIES:
                     raise err
-                await self._send_message(message)
+                await self._send_message(message, image, reply_markup)
             except TelegramError as err:
                 log.error("Telegram Error: %s", err)
 
@@ -335,11 +355,7 @@ class Telegram(Notifier):
         buttons = [
             [
                 InlineKeyboardButton(
-                    Telegram._shorten_with_ellipsis(
-                        f"{reservation.display_name} ({reservation.amount} bags)"
-                        if reservation.amount > 1
-                        else reservation.display_name
-                    ),
+                    Telegram._shorten_with_ellipsis(Telegram._with_amount(reservation.display_name, reservation.amount)),
                     callback_data=reservation,
                 )
             ]
@@ -359,9 +375,7 @@ class Telegram(Notifier):
         buttons = [
             [
                 InlineKeyboardButton(
-                    Telegram._shorten_with_ellipsis(
-                        f"{order.display_name} ({order.amount} bags)" if order.amount > 1 else order.display_name
-                    ),
+                    Telegram._shorten_with_ellipsis(Telegram._with_amount(order.display_name, order.amount)),
                     callback_data=order,
                 )
             ]
@@ -520,11 +534,56 @@ class Telegram(Notifier):
                 ),
             )
 
+    async def _order_now(self, update: Update, request: OrderRequest) -> None:
+        # Only called from the @_private callback query handler, which checks the chat ID.
+        query = update.callback_query
+        if query is None:
+            return
+        # Updates are handled one at a time, so a second tap on the same button runs after the
+        # first order has finished, before the button is gone. Remember the message instead of
+        # only the running order, and forget it again if the order fails so a retry works.
+        message = query.message
+        key = (str(message.chat.id), str(message.message_id)) if message else ("item", request.item_id)
+        if key in self._button_orders:
+            await Telegram._answer(query, f"Already reserving {request.display_name}")
+            return
+        self._button_orders.add(key)
+        try:
+            # create_order is a blocking HTTP call and may be retried with lower amounts
+            order = await asyncio.to_thread(
+                self.reservations.order_now, request.item_id, request.display_name, request.max_amount
+            )
+        except Exception as exc:
+            self._button_orders.discard(key)
+            log.warning('Order for "%s" failed: %s', request.display_name, exc)
+            await Telegram._answer(query, f"Could not reserve {request.display_name}", show_alert=True)
+            return
+        log.info('Ordered %s x "%s"', order.amount, order.display_name)
+        await Telegram._answer(
+            query, f"Reserved {Telegram._with_amount(order.display_name, order.amount)} for 5 minutes", show_alert=True
+        )
+        try:
+            await query.edit_message_reply_markup(reply_markup=None)
+        except TelegramError as err:
+            log.debug("Telegram Error: %s", err)
+
+    @staticmethod
+    async def _answer(query: CallbackQuery, text: str, show_alert: bool = False) -> None:
+        # Telegram only accepts an answer shortly after the tap. If ordering took longer,
+        # the answer fails, but the order went through and the button must still be removed.
+        try:
+            await query.answer(text, show_alert=show_alert)
+        except TelegramError as err:
+            log.debug("Telegram Error: %s", err)
+
     @_private
     async def _callback_query_handler(self, update: Update, _) -> None:
         if update.callback_query is None:
             return
         data = update.callback_query.data
+        if isinstance(data, OrderRequest):
+            await self._order_now(update, data)
+            return
         if isinstance(data, Item):
             self.reservations.reserve(data.item_id, data.display_name)
             await update.callback_query.answer(f"Added {data.display_name} to Reservation queue")
@@ -592,6 +651,11 @@ class Telegram(Notifier):
 
     def __repr__(self) -> str:
         return f"Telegram: {self.chat_ids}"
+
+    @staticmethod
+    def _with_amount(display_name: str, amount: int) -> str:
+        """Prefix the name with the amount of bags, e.g. "2 × Bakery", if there is more than one"""
+        return f"{amount} × {display_name}" if amount > 1 else display_name
 
     @staticmethod
     def _shorten_with_ellipsis(text: str, length: int = MAX_BUTTON_TEXT_LENGTH) -> str:

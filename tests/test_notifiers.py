@@ -1,14 +1,17 @@
+import asyncio
 import json
 import platform
 from time import sleep
-from unittest.mock import MagicMock
+from unittest.mock import AsyncMock, MagicMock
 
 import pytest
 import responses
 from pytest_mock.plugin import MockerFixture
+from telegram.error import BadRequest
 
 from tgtg_scanner.errors import AppriseConfigurationError
 from tgtg_scanner.models import Config, Cron, Favorites, Item, Reservations
+from tgtg_scanner.models.reservations import Order, OrderRequest, Reservation
 from tgtg_scanner.notifiers.apprise import Apprise
 from tgtg_scanner.notifiers.console import Console
 from tgtg_scanner.notifiers.discord import Discord
@@ -397,3 +400,156 @@ def test_discord(test_item: Item, reservations: Reservations, favorites: Favorit
     discord.send(test_item)
     sleep(0.5)
     discord.stop()
+
+
+def _telegram_for_orders(reservations: Reservations, favorites: Favorites) -> Telegram:
+    config = Config()
+    config.telegram.enabled = False
+    config.telegram.chat_ids = ["123456"]
+    telegram = Telegram(config, reservations, favorites)
+    telegram.chat_ids = ["123456"]
+    return telegram
+
+
+def _callback_update(chat_id: str, data: object = None) -> MagicMock:
+    update = MagicMock()
+    update.effective_chat.id = chat_id
+    update.callback_query.message.chat.id = chat_id
+    update.callback_query.message.message_id = 42
+    update.callback_query.data = data
+    update.callback_query.answer = AsyncMock()
+    update.callback_query.edit_message_reply_markup = AsyncMock()
+    return update
+
+
+def test_telegram_order_button_orders_max_amount(reservations: Reservations, favorites: Favorites):
+    telegram = _telegram_for_orders(reservations, favorites)
+    reservations.order_now.return_value = Order("1", "123", 3, "Test Item")  # type: ignore[attr-defined]
+    update = _callback_update("123456")
+    asyncio.run(telegram._order_now(update, OrderRequest("123", "Test Item", 3)))
+    reservations.order_now.assert_called_once_with("123", "Test Item", 3)  # type: ignore[attr-defined]
+    update.callback_query.edit_message_reply_markup.assert_awaited_once_with(reply_markup=None)
+
+
+def test_telegram_order_button_rejects_unknown_chat(reservations: Reservations, favorites: Favorites):
+    telegram = _telegram_for_orders(reservations, favorites)
+    update = _callback_update("999", OrderRequest("123", "Test Item", 3))
+    asyncio.run(telegram._callback_query_handler(update, None))
+    reservations.order_now.assert_not_called()  # type: ignore[attr-defined]
+
+
+def test_telegram_order_button_via_handler(reservations: Reservations, favorites: Favorites):
+    telegram = _telegram_for_orders(reservations, favorites)
+    reservations.order_now.return_value = Order("1", "123", 3, "Test Item")  # type: ignore[attr-defined]
+    update = _callback_update("123456", OrderRequest("123", "Test Item", 3))
+    asyncio.run(telegram._callback_query_handler(update, None))
+    reservations.order_now.assert_called_once_with("123", "Test Item", 3)  # type: ignore[attr-defined]
+
+
+def test_telegram_order_button_ignores_second_tap_after_order(reservations: Reservations, favorites: Favorites):
+    # python-telegram-bot handles updates one at a time: the second tap runs after the first order finished
+    telegram = _telegram_for_orders(reservations, favorites)
+    reservations.order_now.return_value = Order("1", "123", 3, "Test Item")  # type: ignore[attr-defined]
+    request = OrderRequest("123", "Test Item", 3)
+    asyncio.run(telegram._order_now(_callback_update("123456"), request))
+    second = _callback_update("123456")
+    asyncio.run(telegram._order_now(second, request))
+    reservations.order_now.assert_called_once_with("123", "Test Item", 3)  # type: ignore[attr-defined]
+    second.callback_query.answer.assert_awaited_once_with("Already reserving Test Item", show_alert=False)
+
+
+def test_telegram_order_button_ignores_second_tap_while_ordering(reservations: Reservations, favorites: Favorites):
+    telegram = _telegram_for_orders(reservations, favorites)
+    reservations.order_now.return_value = Order("1", "123", 3, "Test Item")  # type: ignore[attr-defined]
+    request = OrderRequest("123", "Test Item", 3)
+
+    async def tap_twice() -> None:
+        await asyncio.gather(
+            telegram._order_now(_callback_update("123456"), request),
+            telegram._order_now(_callback_update("123456"), request),
+        )
+
+    asyncio.run(tap_twice())
+    reservations.order_now.assert_called_once_with("123", "Test Item", 3)  # type: ignore[attr-defined]
+
+
+def test_telegram_order_button_can_retry_after_failure(reservations: Reservations, favorites: Favorites):
+    telegram = _telegram_for_orders(reservations, favorites)
+    reservations.order_now.side_effect = [Exception("sold out"), Order("1", "123", 1, "Test Item")]  # type: ignore[attr-defined]
+    request = OrderRequest("123", "Test Item", 3)
+    asyncio.run(telegram._order_now(_callback_update("123456"), request))
+    asyncio.run(telegram._order_now(_callback_update("123456"), request))
+    assert reservations.order_now.call_count == 2  # type: ignore[attr-defined]
+
+
+def test_telegram_order_button_failure(reservations: Reservations, favorites: Favorites):
+    telegram = _telegram_for_orders(reservations, favorites)
+    reservations.order_now.side_effect = Exception("sold out")  # type: ignore[attr-defined]
+    update = _callback_update("123456")
+    asyncio.run(telegram._order_now(update, OrderRequest("123", "Test Item", 3)))
+    update.callback_query.edit_message_reply_markup.assert_not_awaited()
+
+
+@pytest.mark.parametrize(("amount", "expected"), [(1, "Test Item"), (3, "3 × Test Item")])
+def test_telegram_with_amount(amount: int, expected: str):
+    assert Telegram._with_amount("Test Item", amount) == expected
+
+
+@pytest.mark.parametrize(
+    ("amount", "expected"),
+    [(1, "Reserved Test Item for 5 minutes"), (3, "Reserved 3 × Test Item for 5 minutes")],
+)
+def test_telegram_order_button_popup_shows_amount(reservations: Reservations, favorites: Favorites, amount: int, expected: str):
+    telegram = _telegram_for_orders(reservations, favorites)
+    reservations.order_now.return_value = Order("1", "123", amount, "Test Item")  # type: ignore[attr-defined]
+    update = _callback_update("123456")
+    asyncio.run(telegram._order_now(update, OrderRequest("123", "Test Item", 3)))
+    update.callback_query.answer.assert_awaited_once_with(expected, show_alert=True)
+
+
+@pytest.mark.parametrize(
+    ("amount", "expected"),
+    [(1, "Test Item is reserved for 5 minutes"), (2, "2 × Test Item are reserved for 5 minutes")],
+)
+def test_telegram_reservation_message_shows_amount(reservations: Reservations, favorites: Favorites, amount: int, expected: str):
+    telegram = _telegram_for_orders(reservations, favorites)
+    telegram._send_message = AsyncMock()  # type: ignore[method-assign]
+    asyncio.run(telegram._send(Reservation("123", amount, "Test Item")))
+    telegram._send_message.assert_awaited_once_with(expected, None, None)
+
+
+@pytest.mark.parametrize("enabled", [True, False])
+def test_telegram_reserve_button_setting(reservations: Reservations, favorites: Favorites, test_item: Item, enabled: bool):
+    telegram = _telegram_for_orders(reservations, favorites)
+    telegram.reserve_button = enabled
+    telegram.image = None
+    telegram._send_message = AsyncMock()  # type: ignore[method-assign]
+    test_item.items_available = 2
+    asyncio.run(telegram._send(test_item))
+    reply_markup = telegram._send_message.call_args.args[2]
+    if enabled:
+        assert reply_markup.inline_keyboard[0][0].text == "🛒 Reserve 2"
+    else:
+        assert reply_markup is None
+
+
+def test_telegram_order_button_removed_when_answer_is_too_late(reservations: Reservations, favorites: Favorites):
+    # Telegram rejects an answer to a tap that is too old, e.g. after a slow order
+    telegram = _telegram_for_orders(reservations, favorites)
+    reservations.order_now.return_value = Order("1", "123", 3, "Test Item")  # type: ignore[attr-defined]
+    update = _callback_update("123456")
+    update.callback_query.answer.side_effect = BadRequest("Query is too old and response timeout expired")
+    asyncio.run(telegram._order_now(update, OrderRequest("123", "Test Item", 3)))
+    update.callback_query.answer.assert_awaited_once()
+    update.callback_query.edit_message_reply_markup.assert_awaited_once_with(reply_markup=None)
+
+
+def test_telegram_order_button_failure_with_late_answer_can_retry(reservations: Reservations, favorites: Favorites):
+    telegram = _telegram_for_orders(reservations, favorites)
+    reservations.order_now.side_effect = [Exception("sold out"), Order("1", "123", 1, "Test Item")]  # type: ignore[attr-defined]
+    request = OrderRequest("123", "Test Item", 3)
+    first = _callback_update("123456")
+    first.callback_query.answer.side_effect = BadRequest("Query is too old and response timeout expired")
+    asyncio.run(telegram._order_now(first, request))
+    asyncio.run(telegram._order_now(_callback_update("123456"), request))
+    assert reservations.order_now.call_count == 2  # type: ignore[attr-defined]
