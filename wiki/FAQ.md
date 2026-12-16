@@ -78,15 +78,24 @@ The bot implements the following commands:
 
 When bags become available, it will reserve as many bags as you have in your queue in one order.
 If there are fewer available bags than you have in your queue it will reserve all available bags.
+If Too Good To Go rejects the order (e.g. `INSUFFICIENT_STOCK` because some bags were sold in the meantime,
+or `OVER_USER_WINDOW_LIMIT` because the store limits the bags per customer),
+it retries right away with one bag less until an order succeeds, instead of waiting for the next scan.
 The reservation will remain active with the remaining bags that haven't been reserved yet.
-If the order fails (e.g. sold out), the reservation amount will remain the same.
+If the order fails for another reason (e.g. sold out, HTTP 403 or a rate limit),
+the reservation amount will remain the same and the scanner tries again on the next scan.
+
+Reservations are only kept in memory.
+They are lost when the scanner restarts, so you need to create them again after a restart.
+The same goes for the list of active orders: orders placed before a restart stay reserved
+in your Too Good To Go account until they expire, but they no longer show up in `/orders`.
 
 ### Reserve button on notifications
 
 When a notification reports available Magic Bags, it carries a "Reserve N" button, where N is the amount available.
 Clicking it immediately orders all N bags, without waiting for the next scan.
 If Too Good To Go rejects the order (e.g. the store limits the bags per customer or the stock changed),
-the bot retries with one bag less until an order succeeds.
+the bot retries with one bag less until an order succeeds, the same as for queued reservations.
 It stops right away on errors that fewer bags can't fix, such as an HTTP 403 block or rate limit.
 Tapping the button again while an order is still running doesn't place a second order.
 The order is held for 5 minutes and can be cancelled with `/orders` or `/cancelallorders`.
@@ -95,11 +104,12 @@ Only the chats listed in `ChatIDs` can use the button.
 
 **Important!**
 Certain stores may have a maximum limit on bags per customer.
-Please ensure that the desired quantity for reservation from this store is allowed first.
-Otherwise, your reservation will keep failing with this log message (until canceled or reserved in smaller chunks):
+The scanner reserves as many bags as the limit allows and keeps the rest in your queue.
+Once you have reached the limit, the remaining reservation will keep failing with this log message
+(until canceled with `/reservations` or `/cancelallreservations`):
 
 ```text
-WARNING  Order failed: (200, b'{"state":"OVER_USER_WINDOW_LIMIT"}')
+WARNING  Order failed: ('OVER_USER_WINDOW_LIMIT', b'{"state":"OVER_USER_WINDOW_LIMIT"}')
 ```
 
 ## 5. Docker compose files
