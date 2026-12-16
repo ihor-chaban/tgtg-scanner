@@ -1,6 +1,6 @@
 import logging
 from collections.abc import Callable
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 
 from tgtg_scanner.models.item import Item
 from tgtg_scanner.tgtg_client import TgtgClient
@@ -57,11 +57,8 @@ class Reservations:
         for reservation in self.reservation_query:
             item = state.get(reservation.item_id)
             if item and item.items_available > 0:
-                ordered = Reservation(
-                    reservation.item_id,
-                    min(reservation.amount, item.items_available),
-                    reservation.display_name,
-                )
+                # Order what is available now; any shortfall stays queued for a later scan.
+                ordered = replace(reservation, amount=min(reservation.amount, item.items_available))
                 try:
                     self._create_order(ordered)
                 except Exception as exc:
@@ -70,10 +67,11 @@ class Reservations:
                     reservation.amount -= ordered.amount
                     if reservation.amount > 0:
                         remaining.append(reservation)
+                    # Notification failures must never cause a successful order to be retried.
                     try:
                         callback(ordered)
                     except Exception as exc:
-                        log.warning("Order notification failed: %s", exc)
+                        log.warning("Reservation notification failed: %s", exc)
                     continue
             remaining.append(reservation)
         self.reservation_query = remaining

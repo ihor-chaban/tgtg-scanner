@@ -124,3 +124,20 @@ def test_make_orders_failure_keeps_amount(reservations: Reservations, tgtg_item:
     reservations.make_orders({"123": Item(tgtg_item)}, callback_mock)
     callback_mock.assert_not_called()
     assert reservations.reservation_query == [Reservation("123", 2, "Test Item")]
+
+
+def test_reserve_same_item_increases_amount(reservations: Reservations):
+    reservations.reserve("123", "Test Item")
+    reservations.reserve("123", "Test Item", amount=2)
+    assert reservations.reservation_query == [Reservation("123", 3, "Test Item")]
+
+
+def test_make_orders_failed_partial_order_keeps_full_amount(reservations: Reservations, tgtg_item: dict):
+    tgtg_item["items_available"] = 1
+    reservations.client.create_order.side_effect = Exception("API unavailable")  # type: ignore[attr-defined]
+    callback_mock = MagicMock()
+    reservations.reserve("123", "Test Item", 3)
+    reservations.make_orders({"123": Item(tgtg_item)}, callback_mock)
+    reservations.client.create_order.assert_called_once_with("123", 1)  # type: ignore[attr-defined]
+    callback_mock.assert_not_called()
+    assert reservations.reservation_query == [Reservation("123", 3, "Test Item")]
