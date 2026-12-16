@@ -76,6 +76,7 @@ class Telegram(Notifier):
         self.cron = config.telegram.cron
         self.mute: datetime.datetime | None = None
         self.retries = 0
+        self._orders_in_progress: set[str] = set()
         if self.enabled:
             if not self.token or not self.body:
                 raise TelegramConfigurationError()
@@ -538,11 +539,15 @@ class Telegram(Notifier):
             )
 
     async def _order_now(self, update: Update, request: OrderRequest) -> None:
+        # Only called from the @_private callback query handler, which checks the chat ID.
         query = update.callback_query
-        if str(query.message.chat.id) not in self.chat_ids:
-            log.warning("Unauthorized order request from chat id %s", query.message.chat.id)
-            await query.answer()
+        if query is None:
             return
+        if request.item_id in self._orders_in_progress:
+            # A second tap while the first order is still running must not order again.
+            await query.answer(f"Already reserving {request.display_name}")
+            return
+        self._orders_in_progress.add(request.item_id)
         try:
             # create_order is a blocking HTTP call and may be retried with lower amounts
             order = await asyncio.to_thread(
@@ -552,6 +557,8 @@ class Telegram(Notifier):
             log.warning('Order for "%s" failed: %s', request.display_name, exc)
             await query.answer(f"Could not reserve {request.display_name}", show_alert=True)
             return
+        finally:
+            self._orders_in_progress.discard(request.item_id)
         log.info('Ordered %s x "%s"', order.amount, order.display_name)
         await query.answer(f"Reserved {order.amount} x {order.display_name} for 5 minutes", show_alert=True)
         try:

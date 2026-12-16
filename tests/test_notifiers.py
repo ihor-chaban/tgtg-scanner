@@ -410,9 +410,11 @@ def _telegram_for_orders(reservations: Reservations, favorites: Favorites) -> Te
     return telegram
 
 
-def _callback_update(chat_id: str) -> MagicMock:
+def _callback_update(chat_id: str, data: object = None) -> MagicMock:
     update = MagicMock()
+    update.effective_chat.id = chat_id
     update.callback_query.message.chat.id = chat_id
+    update.callback_query.data = data
     update.callback_query.answer = AsyncMock()
     update.callback_query.edit_message_reply_markup = AsyncMock()
     return update
@@ -429,9 +431,33 @@ def test_telegram_order_button_orders_max_amount(reservations: Reservations, fav
 
 def test_telegram_order_button_rejects_unknown_chat(reservations: Reservations, favorites: Favorites):
     telegram = _telegram_for_orders(reservations, favorites)
-    update = _callback_update("999")
-    asyncio.run(telegram._order_now(update, OrderRequest("123", "Test Item", 3)))
+    update = _callback_update("999", OrderRequest("123", "Test Item", 3))
+    asyncio.run(telegram._callback_query_handler(update, None))
     reservations.order_now.assert_not_called()  # type: ignore[attr-defined]
+
+
+def test_telegram_order_button_via_handler(reservations: Reservations, favorites: Favorites):
+    telegram = _telegram_for_orders(reservations, favorites)
+    reservations.order_now.return_value = Order("1", "123", 3, "Test Item")  # type: ignore[attr-defined]
+    update = _callback_update("123456", OrderRequest("123", "Test Item", 3))
+    asyncio.run(telegram._callback_query_handler(update, None))
+    reservations.order_now.assert_called_once_with("123", "Test Item", 3)  # type: ignore[attr-defined]
+
+
+def test_telegram_order_button_ignores_second_tap_while_ordering(reservations: Reservations, favorites: Favorites):
+    telegram = _telegram_for_orders(reservations, favorites)
+    reservations.order_now.return_value = Order("1", "123", 3, "Test Item")  # type: ignore[attr-defined]
+    request = OrderRequest("123", "Test Item", 3)
+
+    async def tap_twice() -> None:
+        await asyncio.gather(
+            telegram._order_now(_callback_update("123456"), request),
+            telegram._order_now(_callback_update("123456"), request),
+        )
+
+    asyncio.run(tap_twice())
+    reservations.order_now.assert_called_once_with("123", "Test Item", 3)  # type: ignore[attr-defined]
+    assert telegram._orders_in_progress == set()
 
 
 def test_telegram_order_button_failure(reservations: Reservations, favorites: Favorites):

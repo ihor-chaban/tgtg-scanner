@@ -87,6 +87,8 @@ When a notification reports available Magic Bags, it carries a "Reserve N" butto
 Clicking it immediately orders all N bags, without waiting for the next scan.
 If Too Good To Go rejects the order (e.g. the store limits the bags per customer or the stock changed),
 the bot retries with one bag less until an order succeeds.
+It stops right away on errors that fewer bags can't fix, such as an HTTP 403 block or rate limit.
+Tapping the button again while an order is still running doesn't place a second order.
 The order is held for 5 minutes and can be cancelled with `/orders` or `/cancelallorders`.
 After a successful order the button is removed from the message.
 Only the chats listed in `ChatIDs` can use the button.

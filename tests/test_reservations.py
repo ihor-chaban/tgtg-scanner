@@ -2,6 +2,7 @@ from unittest.mock import MagicMock
 
 import pytest
 
+from tgtg_scanner.errors import TgtgAPIError
 from tgtg_scanner.models.item import Item
 from tgtg_scanner.models.reservations import Order, Reservation, Reservations
 
@@ -152,14 +153,35 @@ def test_order_now_max_amount(reservations: Reservations):
 
 
 def test_order_now_lowers_amount_on_failure(reservations: Reservations):
-    reservations.client.create_order.side_effect = [Exception("limit"), Exception("limit"), {"id": "2"}]  # type: ignore[attr-defined]
+    rejected = TgtgAPIError("FAILED", b"limit")
+    reservations.client.create_order.side_effect = [rejected, rejected, {"id": "2"}]  # type: ignore[attr-defined]
     order = reservations.order_now("123", "Test Item", 3)
     assert order.amount == 1
     assert [c.args for c in reservations.client.create_order.call_args_list] == [("123", 3), ("123", 2), ("123", 1)]  # type: ignore[attr-defined]
 
 
 def test_order_now_all_attempts_fail(reservations: Reservations):
-    reservations.client.create_order.side_effect = Exception("sold out")  # type: ignore[attr-defined]
-    with pytest.raises(Exception, match="sold out"):
+    reservations.client.create_order.side_effect = TgtgAPIError("SOLD_OUT", b"")  # type: ignore[attr-defined]
+    with pytest.raises(TgtgAPIError, match="SOLD_OUT"):
         reservations.order_now("123", "Test Item", 2)
+    assert reservations.client.create_order.call_count == 2  # type: ignore[attr-defined]
+    assert reservations.active_orders == {}
+
+
+@pytest.mark.parametrize(
+    "error", [TgtgAPIError(403, b"blocked"), TgtgAPIError(429, b""), TgtgAPIError(500, b""), OSError("timeout")]
+)
+def test_order_now_stops_on_errors_a_lower_amount_cannot_fix(reservations: Reservations, error: Exception):
+    reservations.client.create_order.side_effect = error  # type: ignore[attr-defined]
+    with pytest.raises(type(error)):
+        reservations.order_now("123", "Test Item", 10)
+    reservations.client.create_order.assert_called_once_with("123", 10)  # type: ignore[attr-defined]
+    assert reservations.active_orders == {}
+
+
+def test_order_now_without_order_id_is_not_confirmed(reservations: Reservations):
+    reservations.client.create_order.return_value = {}  # type: ignore[attr-defined]
+    with pytest.raises(ValueError, match="order ID"):
+        reservations.order_now("123", "Test Item", 2)
+    reservations.client.create_order.assert_called_once_with("123", 2)  # type: ignore[attr-defined]
     assert reservations.active_orders == {}

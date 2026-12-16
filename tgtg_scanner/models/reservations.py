@@ -2,10 +2,14 @@ import logging
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 
+from tgtg_scanner.errors import TgtgAPIError
 from tgtg_scanner.models.item import Item
 from tgtg_scanner.tgtg_client import TgtgClient
 
 log = logging.getLogger("tgtg")
+
+# HTTP errors where ordering fewer bags can't help (auth, bot protection, rate limit).
+_NON_RETRYABLE_STATUS = {401, 403, 429}
 
 
 @dataclass
@@ -88,8 +92,10 @@ class Reservations:
     def order_now(self, item_id: str, display_name: str, max_amount: int) -> Order:
         """Order an item immediately, as many bags as possible.
 
-        Starts with max_amount and lowers it by one on every failed attempt
+        Starts with max_amount and lowers it by one when the order is rejected
         (e.g. the amount exceeds the per-order limit or the stock changed).
+        Stops at once on errors that a lower amount can't fix, so a blocked or
+        rate-limited client doesn't send one request per bag.
 
         Args:
             item_id (str): Item ID
@@ -97,7 +103,8 @@ class Reservations:
             max_amount (int): Highest amount to try
 
         Raises:
-            Exception: the error of the last attempt if no amount could be ordered
+            Exception: the error of the last attempt if no amount could be ordered,
+                or the first error that a lower amount can't fix
 
         Returns:
             Order: the created order, with the amount actually ordered
@@ -106,14 +113,12 @@ class Reservations:
         last_exc: Exception | None = None
         for amount in range(max(max_amount, 1), 0, -1):
             try:
-                res = self.client.create_order(item_id, amount)
-            except Exception as exc:
+                return self._create_order(Reservation(item_id, amount, display_name))
+            except TgtgAPIError as exc:
+                if not _is_order_rejection(exc):
+                    raise
                 log.debug("Order of %s x %s failed: %s", amount, display_name, exc)
                 last_exc = exc
-                continue
-            order = Order(res.get("id"), item_id, amount, display_name)
-            self.active_orders[order.id] = order
-            return order
         raise last_exc or RuntimeError(f"Could not order {display_name}")
 
     def update_active_orders(self) -> None:
@@ -136,14 +141,28 @@ class Reservations:
         for order_id in list(self.active_orders):
             self.cancel_order(order_id)
 
-    def _create_order(self, reservation: Reservation) -> None:
+    def _create_order(self, reservation: Reservation) -> Order:
         res = self.client.create_order(reservation.item_id, reservation.amount)
         order_id = res.get("id")
         if not order_id:
             raise ValueError("Order response did not contain an order ID")
-        self.active_orders[order_id] = Order(
+        order = Order(
             order_id,
             reservation.item_id,
             reservation.amount,
             reservation.display_name,
         )
+        self.active_orders[order_id] = order
+        return order
+
+
+def _is_order_rejection(exc: TgtgAPIError) -> bool:
+    """Whether ordering fewer bags might succeed after this error.
+
+    The tgtg client raises TgtgAPIError(state, content) when the API rejects the
+    order and TgtgAPIError(status_code, content) for HTTP errors.
+    """
+    status = exc.args[0] if exc.args else None
+    if isinstance(status, int):
+        return status not in _NON_RETRYABLE_STATUS and status < 500
+    return True
