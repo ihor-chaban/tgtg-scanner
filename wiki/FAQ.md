@@ -97,7 +97,8 @@ Clicking it immediately orders all N bags, without waiting for the next scan.
 If Too Good To Go rejects the order (e.g. the store limits the bags per customer or the stock changed),
 the bot retries with one bag less until an order succeeds, the same as for queued reservations.
 It stops right away on errors that fewer bags can't fix, such as an HTTP 403 block or rate limit.
-Tapping the button again while an order is still running doesn't place a second order.
+Tapping the button again on the same notification doesn't place a second order,
+unless the first order failed.
 The order is held for 5 minutes and can be cancelled with `/orders` or `/cancelallorders`.
 After a successful order the button is removed from the message.
 Only the chats listed in `ChatIDs` can use the button.
