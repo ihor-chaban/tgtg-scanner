@@ -7,6 +7,7 @@ from unittest.mock import AsyncMock, MagicMock
 import pytest
 import responses
 from pytest_mock.plugin import MockerFixture
+from telegram.error import BadRequest
 
 from tgtg_scanner.errors import AppriseConfigurationError
 from tgtg_scanner.models import Config, Cron, Favorites, Item, Reservations
@@ -454,7 +455,7 @@ def test_telegram_order_button_ignores_second_tap_after_order(reservations: Rese
     second = _callback_update("123456")
     asyncio.run(telegram._order_now(second, request))
     reservations.order_now.assert_called_once_with("123", "Test Item", 3)  # type: ignore[attr-defined]
-    second.callback_query.answer.assert_awaited_once_with("Already reserving Test Item")
+    second.callback_query.answer.assert_awaited_once_with("Already reserving Test Item", show_alert=False)
 
 
 def test_telegram_order_button_ignores_second_tap_while_ordering(reservations: Reservations, favorites: Favorites):
@@ -530,3 +531,25 @@ def test_telegram_reserve_button_setting(reservations: Reservations, favorites: 
         assert reply_markup.inline_keyboard[0][0].text == "🛒 Reserve 2"
     else:
         assert reply_markup is None
+
+
+def test_telegram_order_button_removed_when_answer_is_too_late(reservations: Reservations, favorites: Favorites):
+    # Telegram rejects an answer to a tap that is too old, e.g. after a slow order
+    telegram = _telegram_for_orders(reservations, favorites)
+    reservations.order_now.return_value = Order("1", "123", 3, "Test Item")  # type: ignore[attr-defined]
+    update = _callback_update("123456")
+    update.callback_query.answer.side_effect = BadRequest("Query is too old and response timeout expired")
+    asyncio.run(telegram._order_now(update, OrderRequest("123", "Test Item", 3)))
+    update.callback_query.answer.assert_awaited_once()
+    update.callback_query.edit_message_reply_markup.assert_awaited_once_with(reply_markup=None)
+
+
+def test_telegram_order_button_failure_with_late_answer_can_retry(reservations: Reservations, favorites: Favorites):
+    telegram = _telegram_for_orders(reservations, favorites)
+    reservations.order_now.side_effect = [Exception("sold out"), Order("1", "123", 1, "Test Item")]  # type: ignore[attr-defined]
+    request = OrderRequest("123", "Test Item", 3)
+    first = _callback_update("123456")
+    first.callback_query.answer.side_effect = BadRequest("Query is too old and response timeout expired")
+    asyncio.run(telegram._order_now(first, request))
+    asyncio.run(telegram._order_now(_callback_update("123456"), request))
+    assert reservations.order_now.call_count == 2  # type: ignore[attr-defined]

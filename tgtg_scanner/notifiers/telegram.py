@@ -9,7 +9,7 @@ from functools import wraps
 from queue import Empty
 from time import sleep
 
-from telegram import BotCommand, InlineKeyboardButton, InlineKeyboardMarkup, Update
+from telegram import BotCommand, CallbackQuery, InlineKeyboardButton, InlineKeyboardMarkup, Update
 from telegram.constants import ParseMode
 from telegram.error import (
     BadRequest,
@@ -545,7 +545,7 @@ class Telegram(Notifier):
         message = query.message
         key = (str(message.chat.id), str(message.message_id)) if message else ("item", request.item_id)
         if key in self._button_orders:
-            await query.answer(f"Already reserving {request.display_name}")
+            await Telegram._answer(query, f"Already reserving {request.display_name}")
             return
         self._button_orders.add(key)
         try:
@@ -556,12 +556,23 @@ class Telegram(Notifier):
         except Exception as exc:
             self._button_orders.discard(key)
             log.warning('Order for "%s" failed: %s', request.display_name, exc)
-            await query.answer(f"Could not reserve {request.display_name}", show_alert=True)
+            await Telegram._answer(query, f"Could not reserve {request.display_name}", show_alert=True)
             return
         log.info('Ordered %s x "%s"', order.amount, order.display_name)
-        await query.answer(f"Reserved {Telegram._with_amount(order.display_name, order.amount)} for 5 minutes", show_alert=True)
+        await Telegram._answer(
+            query, f"Reserved {Telegram._with_amount(order.display_name, order.amount)} for 5 minutes", show_alert=True
+        )
         try:
             await query.edit_message_reply_markup(reply_markup=None)
+        except TelegramError as err:
+            log.debug("Telegram Error: %s", err)
+
+    @staticmethod
+    async def _answer(query: CallbackQuery, text: str, show_alert: bool = False) -> None:
+        # Telegram only accepts an answer shortly after the tap. If ordering took longer,
+        # the answer fails, but the order went through and the button must still be removed.
+        try:
+            await query.answer(text, show_alert=show_alert)
         except TelegramError as err:
             log.debug("Telegram Error: %s", err)
 
