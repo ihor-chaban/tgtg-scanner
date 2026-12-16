@@ -141,3 +141,25 @@ def test_make_orders_failed_partial_order_keeps_full_amount(reservations: Reserv
     reservations.client.create_order.assert_called_once_with("123", 1)  # type: ignore[attr-defined]
     callback_mock.assert_not_called()
     assert reservations.reservation_query == [Reservation("123", 3, "Test Item")]
+
+
+def test_order_now_max_amount(reservations: Reservations):
+    reservations.client.create_order.return_value = {"id": "1"}  # type: ignore[attr-defined]
+    order = reservations.order_now("123", "Test Item", 3)
+    reservations.client.create_order.assert_called_once_with("123", 3)  # type: ignore[attr-defined]
+    assert order == Order("1", "123", 3, "Test Item")
+    assert reservations.active_orders == {"1": order}
+
+
+def test_order_now_lowers_amount_on_failure(reservations: Reservations):
+    reservations.client.create_order.side_effect = [Exception("limit"), Exception("limit"), {"id": "2"}]  # type: ignore[attr-defined]
+    order = reservations.order_now("123", "Test Item", 3)
+    assert order.amount == 1
+    assert [c.args for c in reservations.client.create_order.call_args_list] == [("123", 3), ("123", 2), ("123", 1)]  # type: ignore[attr-defined]
+
+
+def test_order_now_all_attempts_fail(reservations: Reservations):
+    reservations.client.create_order.side_effect = Exception("sold out")  # type: ignore[attr-defined]
+    with pytest.raises(Exception, match="sold out"):
+        reservations.order_now("123", "Test Item", 2)
+    assert reservations.active_orders == {}
